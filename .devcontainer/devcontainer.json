@@ -1,0 +1,18 @@
+{
+  "name": "Lab Study Coach",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "postCreateCommand": "python -m pip install requests",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "python.defaultInterpreterPath": "/usr/local/bin/python"
+      },
+      "extensions": ["ms-python.python"]
+    }
+  },
+  "remoteEnv": {
+    "CREWAI_URL": "${localEnv:CREWAI_URL}",
+    "CREWAI_TOKEN": "${localEnv:CREWAI_TOKEN}",
+    "CANVAS_ACCESS_TOKEN": "${localEnv:CANVAS_ACCESS_TOKEN}"
+  }
+}

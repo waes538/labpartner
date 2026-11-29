@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lab Study Coach</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif; }
+    body { max-width: 900px; margin: 0 auto; padding: 2rem 1.25rem; }
+    header { padding-bottom: 1rem; border-bottom: 1px solid #8886; }
+    #content { overflow-wrap: anywhere; }
+    pre { overflow: auto; padding: 1rem; background: #8882; border-radius: .5rem; }
+    code { font-family: ui-monospace, monospace; }
+    .mermaid { overflow: auto; }
+    .hint { padding: .8rem 1rem; border-left: 4px solid #4b8; background: #8881; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Lab Study Coach</h1>
+    <p class="hint">Study guide and coaching feedback are loaded from <code>study-guide.md</code>. To start a new study session, open the <a href="https://github.com/waes538/labpartner/actions/workflows/run-coach.yml">Run workflow</a> page and choose <strong>Run workflow</strong>.</p>
+    <p>In Actions, provide your lab instructions and launch the workflow. For local/Codespaces use, configure the required repository/Codespaces secrets first.</p>
+  </header>
+  <main id="content" aria-live="polite">Loading study guide…</main>
+  <script>
+    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+    fetch('./study-guide.md')
+      .then(response => {
+        if (!response.ok) throw new Error(`Could not load study-guide.md (${response.status})`);
+        return response.text();
+      })
+      .then(markdown => {
+        const renderer = new marked.Renderer();
+        renderer.code = ({ text, lang }) => {
+          if (lang === 'mermaid') return `<pre class="mermaid">${text}</pre>`;
+          return `<pre><code>${text}</code></pre>`;
+        };
+        document.getElementById('content').innerHTML = marked.parse(markdown, { renderer });
+        return mermaid.run({ querySelector: '.mermaid' });
+      })
+      .catch(error => {
+        document.getElementById('content').textContent = `Unable to render the guide: ${error.message}`;
+      });
+  </script>
+</body>
+</html>
