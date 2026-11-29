@@ -1,431 +1,584 @@
-# Lab Study Guide: Automation with AWS CloudFormation
+# Lab Study Guide: Automation with CloudFormation
 
-**Estimated time:** about 45 minutes  
-**Purpose:** Practice deploying a CloudFormation stack, updating it to add resources, and deleting the stack when finished. This guide explains the lab; it does not deploy or operate resources for you.
+> **Teaching guide only:** This guide explains the lab and includes optional AWS CLI equivalents. It does not start, modify, or delete anything in your account. Run commands only if you choose to use the CLI. **Keep the lab-assigned AWS Region unchanged.**
 
-CloudFormation describes infrastructure in a YAML or JSON template and manages the resulting resources as a **stack**. Instead of following manual, potentially inconsistent deployment steps, you describe the desired resources and let CloudFormation create, update, and remove them.
+**Estimated duration:** about 45 minutes  
+**Goal:** Create a CloudFormation stack containing a VPC and security group, update it to add an S3 bucket and EC2 instance, then delete the stack and its managed resources.
 
-> **Region reminder:** Keep the lab’s Region unchanged. The Region affects where resources are deployed and which AMIs and parameter values are available.
+## What you’ll learn
+
+- How a CloudFormation template describes infrastructure as code.
+- How `Parameters`, `Resources`, and `Outputs` work in a YAML template.
+- How to update a stack by adding resources while retaining existing ones.
+- How `!Ref` connects resources and parameters.
+- How stack events and resource lists help verify operations and troubleshoot failures.
+- How deleting a stack cleans up its managed resources, subject to retention rules and service-specific constraints.
+
+## Core ideas
+
+- **Template:** A YAML or JSON document describing AWS resources and their configuration.
+- **Stack:** The deployed collection of resources CloudFormation manages from a template.
+- **Logical ID:** A template-local identifier such as `VPC`, `PublicSubnet`, or `AppSecurityGroup`. It is not necessarily the resource’s displayed or physical name.
+- **`!Ref`:** A reference to a parameter or another resource in the same template.
+- **Parameters:** Inputs to a template. In this lab, CIDR parameters have defaults, and an SSM parameter type supplies an AMI ID for the stack’s Region.
+- **Outputs:** Selected values CloudFormation returns after deployment, such as the VPC’s default security group.
+- **Stack lifecycle:** Initial creation usually ends at `CREATE_COMPLETE`; a successful update ends at `UPDATE_COMPLETE`. Deletion is asynchronous.
+
+---
 
 ## Lab workflow at a glance
 
-The lab starts the temporary environment, deploys the base network, adds an S3 bucket and EC2 instance through template updates, then removes the stack and ends the lab session.
+The flow below summarizes the lab. It is a study aid, not a live account status diagram.
 
 ```mermaid
 flowchart TD
-    A[Start Lab] --> B{Lab status ready?}
-    B -- No --> B
-    B -- Yes --> C[Open AWS console; keep assigned Region]
-    C --> D[Review task1.yaml]
-    D --> E[Create stack Lab]
-    E --> F{CREATE_COMPLETE?}
-    F -- No --> G[Inspect Events and resolve errors]
-    G --> E
-    F -- Yes --> H[Add S3 bucket to Resources]
-    H --> I[Update stack; review preview]
-    I --> J{UPDATE_COMPLETE?}
-    J -- No --> G
-    J -- Yes --> K[Add SSM AMI parameter and EC2 instance]
-    K --> L[Update stack; review preview]
-    L --> M{UPDATE_COMPLETE?}
-    M -- No --> G
-    M -- Yes --> N[Delete stack Lab]
-    N --> O{Stack deleted?}
-    O -- No --> P[Inspect deletion Events; address blocker]
-    P --> N
-    O -- Yes --> Q[End Lab in lab platform]
+    A[Start the training lab] --> B[Wait for Lab status: ready]
+    B --> C[Open AWS console]
+    C --> D[Keep assigned Region]
+    D --> E[Review task1.yaml]
+    E --> F[Create stack Lab]
+    F --> G{Stack reaches CREATE_COMPLETE?}
+    G -- No --> H[Inspect CloudFormation Events]
+    H --> E
+    G -- Yes --> I[Edit template: add S3 bucket]
+    I --> J[Update stack and review change preview]
+    J --> K{Stack reaches UPDATE_COMPLETE?}
+    K -- No --> L[Inspect Events and correct template]
+    L --> I
+    K -- Yes --> M[Add SSM AMI parameter and EC2 instance]
+    M --> N[Update stack and review change preview]
+    N --> O{Stack reaches UPDATE_COMPLETE?}
+    O -- No --> P[Inspect Events and correct template]
+    P --> M
+    O -- Yes --> Q[Verify resources]
+    Q --> R[Delete stack Lab]
+    R --> S[Wait for deletion to finish]
+    S --> T[End the training lab]
 ```
-
-## Architecture: resources as the template evolves
-
-The exact networking resources depend on the supplied `task1.yaml`. The lab describes a VPC, subnet, and security group, then adds a bucket and an instance. The diagram shows the key relationship: the EC2 instance is associated with the specified subnet and security group; the S3 bucket is another stack resource and is not placed inside the VPC.
-
-```mermaid
-flowchart LR
-    T[CloudFormation template] --> CF[CloudFormation stack: Lab]
-
-    subgraph VPC["VPC created by task1.yaml"]
-        SUBNET[PublicSubnet]
-        SG[AppSecurityGroup]
-        EC2[EC2 App Server<br/>t3.micro]
-        SUBNET -->|SubnetId: !Ref PublicSubnet| EC2
-        SG -->|SecurityGroupIds: !Ref AppSecurityGroup| EC2
-    end
-
-    CF --> VPC
-    CF --> S3[S3 bucket<br/>AWS::S3::Bucket]
-    CF --> EC2
-
-    SSM[Systems Manager public AMI parameter] -->|resolves ImageId| EC2
-```
-
-**Reading the diagram:** `!Ref` connects a resource property to another resource’s logical ID or to a parameter. CloudFormation resolves the references while creating or updating the stack.
 
 ---
 
-## Key concepts
+## Before you begin: start the lab and open the console
 
-- **Template:** YAML or JSON description of the desired infrastructure. YAML indentation and list syntax are significant.
-- **Stack:** A group of resources CloudFormation manages as one unit.
-- **Logical ID:** The identifier used inside the template, such as `AppServer`. It is distinct from the AWS-generated physical resource ID.
-- **Parameters:** Inputs supplied at stack creation or update. The lab uses CIDR parameters and later an AMI parameter.
-- **Resources:** The infrastructure CloudFormation creates or manages. Every resource has a logical ID and a resource type.
-- **Outputs:** Selected values exposed by the stack, such as a security-group ID.
-- **`!Ref`:** A CloudFormation intrinsic function that refers to a parameter or resource.
-- **Change preview:** A summary of proposed additions, modifications, replacements, or removals. Use it to catch unintended changes before confirming an update.
-
-## Start the lab and open the AWS console
-
-### Objective
-
-Launch the temporary lab environment and open its authenticated AWS console.
-
-### Console / lab-platform steps
-
-1. Click **Start Lab**.
-2. Wait until the panel says **Lab status: ready**, then close the panel.
-3. Click **AWS** to open the AWS Management Console. If the tab is blocked, allow pop-ups and try again.
-4. Keep the assigned Region unchanged.
-
-### CLI alternative
-
-There is **no AWS CLI equivalent** for the platform’s Start Lab or AWS-console login controls. The platform provides those actions. After the lab is ready and credentials are available, CLI commands can manage the AWS resources as shown below.
-
-### Verify
-
-The lab platform reports **ready**, and the AWS console is open in the expected account and Region.
-
----
-
-## Task 1: Deploy the initial stack
-
-### Objective
-
-Use the supplied `task1.yaml` to create the initial CloudFormation stack, including its defined VPC and security group.
-
-### What the template sections mean
-
-- **`Parameters`** accept values that can be used elsewhere in the template. The supplied template asks for VPC and subnet CIDR ranges and provides defaults.
-- **`Resources`** defines the infrastructure, including the VPC and security group (and other network resources present in the supplied file).
-- **`Outputs`** exposes selected values, such as the VPC’s default security group.
-
-CloudFormation determines resource creation order from dependencies. For example, a subnet that references a VPC must be created after the VPC.
+**Objective:** Start the temporary training environment and open the authenticated AWS console.
 
 ### Console steps
 
-1. Download `task1.yaml` from the lab instructions and open it in a plain-text editor.
-2. Review its `Parameters`, `Resources`, and `Outputs`. Do not change it for this first deployment.
-3. In the AWS console, open **CloudFormation**.
-4. Choose **Create stack** → **With new resources (standard)**, then **Upload a template file**. (Some console versions may use slightly different button wording.)
-5. Select `task1.yaml` and choose **Next**.
-6. Set **Stack name** to `Lab`. Keep the provided CIDR parameter defaults, then choose **Next**.
-7. Leave stack options at their defaults and choose **Next**.
-8. Review the settings. Acknowledge use of custom-named resources if prompted, then choose **Create stack**.
-9. Open the stack’s **Events** and **Resources** views. Refresh until the status is **`CREATE_COMPLETE`**.
-10. Optional: Open the VPC console to inspect the VPC, then return to CloudFormation.
+1. Click **Start Lab**.
+2. Wait for **Lab status: ready**, then close the status panel.
+3. Click **AWS** to open the AWS Management Console in a new tab.
+4. If the tab does not open, allow pop-ups in the browser and try again.
+5. Arrange the console beside these instructions if convenient.
+6. **Do not change the Region.**
 
-### AWS CLI alternative
+### CLI alternative and verification
 
-These commands assume AWS CLI v2 is configured with lab credentials and the correct lab Region. Run them only if using the CLI instead of the console. Use the supplied template file.
+Starting and ending the course sandbox are actions provided by the training platform, not AWS CloudFormation. There is no AWS CLI equivalent for those controls. AWS CLI commands in later sections are alternatives for stack and resource operations.
+
+**Verify:** The lab panel says **ready**, the console opens, and its Region is still the assigned Region.
+
+---
+
+## Architecture: what the stack contains
+
+The lab’s initial template creates a VPC and a security group, along with network resources such as a subnet. The exact network details—including route tables and CIDR values—come from the supplied `task1.yaml`. Later updates add an S3 bucket and an EC2 instance.
+
+The diagram below is a conceptual view of the lab resources, not a claim that the template includes components not described in the lab. The S3 bucket is an AWS resource managed by the same stack, but it is not inside the VPC network.
+
+```mermaid
+flowchart LR
+    CF[CloudFormation stack: Lab]
+
+    subgraph VPC["VPC created by the stack"]
+        SG[AppSecurityGroup]
+        SUB[PublicSubnet]
+        EC2[EC2 instance: App Server<br/>t3.micro]
+        SUB --> EC2
+        SG -. associated with .-> EC2
+    end
+
+    BUCKET[S3 bucket<br/>name generated by CloudFormation]
+    PARAM[SSM public AMI parameter<br/>resolved in stack Region]
+
+    CF --> VPC
+    CF --> BUCKET
+    PARAM -->|provides ImageId| EC2
+```
+
+### How to read it
+
+- The **stack** is the management unit; CloudFormation tracks the resources created from the template.
+- The EC2 instance refers to the existing subnet and security group using `!Ref`.
+- The AMI parameter resolves to an image ID for the current stack Region.
+- The S3 bucket is managed by the stack but is not a subnet or VPC component.
+- This lab’s template does not necessarily create a complete production network. Inspect the actual template for its exact resources and routing configuration.
+
+---
+
+## Task 1: Deploy the initial CloudFormation stack
+
+### 1. Review `task1.yaml`
+
+**Objective:** Understand the supplied template before creating resources.
+
+The lab template uses:
+
+- **`Parameters`** for values such as the VPC and subnet CIDR ranges.
+- **`Resources`** to define infrastructure, including the VPC and security group.
+- **`Outputs`** to expose selected information, including the VPC’s default security group.
+
+YAML structure matters. Indentation shows which properties belong to which resource, and hyphens mark list entries.
+
+### Console method
+
+1. Download `task1.yaml` from the lab instructions.
+2. Open it in a **plain-text editor**, not a word processor.
+3. Locate `Parameters:`, `Resources:`, and `Outputs:`.
+4. Check the VPC and security group definitions under `Resources:`.
+
+### CLI/file-inspection alternative
+
+Linux/macOS:
+
+```bash
+cat task1.yaml
+```
+
+PowerShell:
+
+```powershell
+Get-Content .\task1.yaml
+```
+
+These commands only display the file; they do not deploy anything.
+
+**Pitfalls:** Word processors may alter whitespace or formatting. Keep the template’s indentation consistent.
+
+### 2. Create the stack named `Lab`
+
+**Objective:** Provision the initial networking resources from the template.
+
+### Console method
+
+1. Open **Services → CloudFormation**.
+2. Choose **Create stack** (the console may show **With new resources (standard)**).
+3. Select **Upload a template file**, choose `task1.yaml`, and continue.
+4. Set **Stack name** to `Lab`.
+5. Leave the default CIDR parameters unchanged.
+6. Continue through the options pages, leaving defaults in place.
+7. Review the configuration. Acknowledge custom-named resources if the console requests it.
+8. Choose **Create stack**.
+
+### CLI alternative
+
+Use the lab’s Region in place of `<lab-region>`:
 
 ```bash
 aws cloudformation create-stack \
   --stack-name Lab \
-  --template-body file://task1.yaml
+  --template-body file://task1.yaml \
+  --region <lab-region>
 ```
 
-Wait for creation to finish:
+The lab describes an acknowledgement for custom-named resources in the console. Do not confuse that with the CLI `--capabilities` option: that option is for templates that create certain IAM resources, not a general acknowledgement for custom physical resource names. Only use it when the template and CLI error require it.
 
-```bash
-aws cloudformation wait stack-create-complete \
-  --stack-name Lab
-```
+### Monitor and verify
 
-Check the status and resource inventory:
+In the CloudFormation console:
+
+- Use **Events** to see resource operations and error details.
+- Use **Resources** to see the stack’s resources and their statuses.
+- Refresh until the stack reaches **`CREATE_COMPLETE`**.
+
+CLI checks:
 
 ```bash
 aws cloudformation describe-stacks \
   --stack-name Lab \
-  --query 'Stacks[0].StackStatus'
+  --region <lab-region>
 
-aws cloudformation describe-stack-resources \
-  --stack-name Lab
+aws cloudformation describe-stack-events \
+  --stack-name Lab \
+  --region <lab-region>
 ```
 
-If creation fails, inspect the stack events:
+**Troubleshooting:** If creation fails, inspect the earliest relevant failure in **Events**. Later events may be consequences of the initial failure.
+
+### 3. Optionally inspect the VPC
+
+In the **VPC** console, look for the VPC created by the stack in the same Region, then return to CloudFormation.
+
+CLI alternative:
 
 ```bash
-aws cloudformation describe-stack-events \
-  --stack-name Lab
+aws ec2 describe-vpcs \
+  --filters Name=tag:aws:cloudformation:stack-name,Values=Lab \
+  --region <lab-region>
 ```
 
-### Verify and troubleshoot
+If the filter returns no result, inspect the CloudFormation stack’s **Resources** tab for the VPC physical ID, then query that ID directly:
 
-- **Success:** Stack status is **`CREATE_COMPLETE`**; its Resources view lists the resources from the template.
-- **Failure:** Inspect **Events** for the resource and reason. CLI equivalent: `describe-stack-events`.
-- **Common causes:** Invalid YAML, wrong Region/account, resource naming conflicts, insufficient permissions, service quotas, or lab restrictions.
-- **YAML caution:** Use spaces rather than tabs and preserve the template’s indentation.
+```bash
+aws ec2 describe-vpcs \
+  --vpc-ids <vpc-id> \
+  --region <lab-region>
+```
+
+**Verify:** The VPC and CIDR correspond to the resource listed by the stack. A filter may not match if the expected tag is absent; Region mismatches also produce misleading empty results.
 
 ---
 
-## Task 2: Add an S3 bucket
+## Task 2: Add an Amazon S3 bucket
 
-### Objective
+### 1. Add the bucket resource to the template
 
-Add a bucket resource to the template, update the existing stack, and confirm that the update adds the bucket without unexpectedly changing the existing resources.
+**Objective:** Extend the desired stack contents with a bucket.
 
-### Template edit
+The lab’s minimal bucket definition needs a logical ID and a resource type. Since no `BucketName` is specified, CloudFormation generates a physical bucket name.
 
-Under the top-level `Resources:` section, add a new, unique logical ID and the S3 bucket resource type. For example:
+Add a new resource under `Resources:` at the same indentation level as the existing logical IDs. Keep the existing resources.
 
-```yaml
-Resources:
-  # Add a unique logical ID here, then identify the S3 bucket resource type.
+**Guided drafting prompt:** The new block belongs beneath `Resources:`. It needs a unique logical ID, and beneath that ID a `Type` property whose AWS resource type is for an S3 bucket. Refer to the lab’s **Amazon S3 Template Snippets** documentation for the exact resource type syntax.
+
+### Validate before updating
+
+```bash
+aws cloudformation validate-template \
+  --template-body file://task1.yaml \
+  --region <lab-region>
 ```
 
-This is the two-line resource definition described in the lab. The logical ID must not duplicate another ID in the template. Do not place it under `Parameters`, `Outputs`, or inside another resource.
+Template validation checks whether the template is structurally valid. It does not guarantee that deployment will succeed.
 
-With no `BucketName` property specified, CloudFormation assigns a generated bucket name. The stack’s resource details show the resulting physical name.
+**Pitfalls:** Put the resource under `Resources:`, not `Parameters:` or `Outputs:`. Avoid duplicate logical IDs and indentation errors. Do not create the bucket separately if the objective is for CloudFormation to manage it.
 
-### Console steps
+### 2. Update the stack
 
-1. Edit `task1.yaml` in a plain-text editor and save it.
-2. In CloudFormation, select stack **Lab** and choose **Update**.
-3. Choose **Replace current template** → **Upload a template file**, select the edited file, then choose **Next**.
-4. Continue through stack details and options, leaving them unchanged unless the lab requires otherwise.
-5. Review the proposed changes. Confirm the bucket is being **added** and that existing resources are not unexpectedly replaced or removed.
+**Objective:** Apply the template change and add the bucket while retaining unchanged resources.
+
+### Console method
+
+1. In **CloudFormation**, select **Lab** and choose **Update**.
+2. Choose **Replace current template → Upload a template file**.
+3. Upload the edited `task1.yaml` and continue.
+4. Leave stack details and options unchanged.
+5. Review **Preview changes**. It should show the bucket being added and existing resources unchanged.
 6. Choose **Update stack**.
-7. Wait for **`UPDATE_COMPLETE`**, then check the **Resources** view for the bucket.
-8. Optional: Inspect the bucket in the S3 console.
+7. Wait for **`UPDATE_COMPLETE`** and inspect **Resources**.
 
-### AWS CLI alternative
-
-Submit the updated template to the existing stack:
+### CLI alternative
 
 ```bash
 aws cloudformation update-stack \
   --stack-name Lab \
-  --template-body file://task1.yaml
+  --template-body file://task1.yaml \
+  --region <lab-region>
 ```
 
-Wait for completion:
+Monitor the update:
 
 ```bash
-aws cloudformation wait stack-update-complete \
-  --stack-name Lab
+aws cloudformation describe-stacks \
+  --stack-name Lab \
+  --region <lab-region>
+
+aws cloudformation describe-stack-events \
+  --stack-name Lab \
+  --region <lab-region>
 ```
 
-Inspect the stack resources:
+The console provides a preview of changes. For CLI workflows, a **change set** can be created and inspected before execution.
+
+**Pitfalls:** Submit the saved, current file to the same stack and Region. A template that accidentally omits an existing resource can cause CloudFormation to plan its removal. If the CLI says **No updates are to be performed**, confirm that you edited and submitted the intended file.
+
+**Verify:** The stack reaches **`UPDATE_COMPLETE`**. The **Resources** tab shows the S3 bucket as a stack resource, and its physical name is displayed there.
+
+### 3. Optionally inspect the bucket
+
+Open the **Amazon S3** console in the same account and find the physical bucket name shown in CloudFormation.
+
+CLI alternative:
 
 ```bash
-aws cloudformation describe-stack-resources \
-  --stack-name Lab
+aws s3api list-buckets \
+  --query 'Buckets[].Name' \
+  --output table
 ```
 
-The console provides a review step before the update. For a CLI workflow that previews changes first, use a **change set** and inspect it before execution; `update-stack` directly submits the update.
+This lists buckets visible to the caller across the account. Match the actual physical name from CloudFormation; do not guess it from the logical ID.
 
-### Verify and troubleshoot
-
-- **Success:** Status is **`UPDATE_COMPLETE`** and Resources includes type `AWS::S3::Bucket`.
-- **Wrong section or indentation:** Confirm the bucket is nested under `Resources:` and its indentation matches other resource IDs.
-- **Duplicate logical ID:** Choose an unused identifier.
-- **Unexpected update preview:** Pause and inspect the template before applying it.
+**Note:** An S3 bucket containing objects may require special handling before deletion. The lab’s bucket is intended to be temporary; avoid placing anything important in it.
 
 ---
 
-## Task 3: Add an EC2 instance
+## Task 3: Add an Amazon EC2 instance
 
-### Objective
+### 1. Add the AMI parameter
 
-Add an SSM-backed AMI parameter and an EC2 instance that refers to the template’s existing subnet and security group.
+**Objective:** Have CloudFormation resolve an AMI ID suitable for the stack’s Region.
 
-### Add the AMI parameter
-
-Place this under the existing top-level `Parameters:` section, aligned with the other parameter names:
+Under `Parameters:`, add the following block at the same indentation level as the existing parameter logical IDs:
 
 ```yaml
+Parameters:
+  # Keep all existing parameters here.
+
   AmazonLinuxAMIID:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
 ```
 
-This parameter type resolves the Systems Manager Parameter Store value as an AMI ID for the stack’s Region. The path must be copied exactly.
+The parameter type instructs CloudFormation to retrieve a Systems Manager Parameter Store value and use it as an EC2 image ID. The path shown is the lab’s Amazon Linux 2 “latest” AMI parameter. As with any “latest” parameter, its resolved value can change over time.
 
-### Add the EC2 resource
+Optional CLI check in the lab Region:
 
-Under the top-level `Resources:` section, add an EC2 instance resource with a unique logical ID. Use the five properties specified in the lab: an AMI reference, the requested instance type, a security-group reference, a subnet reference, and the supplied Name tag.
+```bash
+aws ssm get-parameter \
+  --name /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2 \
+  --region <lab-region>
+```
 
-**Hints:** `ImageId` should refer to the AMI parameter. `SecurityGroupIds` is a list, so its reference must be a list item. The security group and subnet references must match the logical IDs already present in your template exactly, including capitalization. Put `Tags` at the same level as the other instance properties.
+**Pitfalls:** Preserve the parameter type and path exactly, and keep the parameter under `Parameters:`. Do not change the lab Region.
 
-### Console steps
+### 2. Add the EC2 instance resource
 
-1. Add the AMI parameter under `Parameters:` and the instance under `Resources:`. Save the template.
-2. In CloudFormation, select **Lab** → **Update**.
-3. Choose **Replace current template** and upload the updated YAML file.
-4. Continue through the stack details and options pages.
-5. Review the change preview. Confirm the EC2 instance is being added and existing resources are not unexpectedly replaced or removed.
-6. Choose **Update stack**.
-7. Wait for **`UPDATE_COMPLETE`**. Confirm the EC2 resource appears in the stack’s Resources view.
-8. Optional: Inspect the instance in the EC2 console. Its Name tag should be **App Server**.
+**Objective:** Define a small EC2 instance using the template’s AMI parameter, security group, and subnet.
 
-### AWS CLI alternative
+Keep the S3 bucket and all original resources in the file. Under `Resources:`, add a new logical ID for the instance and build its properties from the lab’s requested list:
+
+- `ImageId` refers to the AMI parameter.
+- `InstanceType` uses the lab’s specified instance size.
+- `SecurityGroupIds` is a list containing a reference to the existing application security group.
+- `SubnetId` refers to the existing public subnet.
+- `Tags` is a YAML list with the requested Name tag.
+
+**Guided drafting prompt:** Start with the EC2 resource type from the **AWS::EC2::Instance** documentation. The properties must be nested under `Properties:`. Use `!Ref` for the parameter and existing resource logical IDs, and remember which properties take lists.
+
+### How `!Ref` works
+
+For example, `VpcId: !Ref VPC` uses the template’s `VPC` logical ID. It does not use the VPC’s display name. Likewise, the EC2 properties refer to the logical IDs for the parameter, security group, and subnet.
+
+### Validate
+
+```bash
+aws cloudformation validate-template \
+  --template-body file://task1.yaml \
+  --region <lab-region>
+```
+
+**Pitfalls:** Keep the S3 bucket in the template during this update. If it is omitted, CloudFormation may plan to remove it. Do not proceed if the change preview shows unexpected removals or replacements.
+
+### 3. Update the stack and verify the instance
+
+### Console method
+
+1. Select **CloudFormation → Lab → Update**.
+2. Upload the latest edited template.
+3. Continue through details and options.
+4. Review the change preview; confirm the EC2 instance is being added and earlier resources are not unexpectedly changed.
+5. Choose **Update stack** and wait for **`UPDATE_COMPLETE`**.
+6. Check **Resources** for the EC2 instance and S3 bucket.
+
+### CLI alternative
 
 ```bash
 aws cloudformation update-stack \
   --stack-name Lab \
-  --template-body file://task1.yaml
-
-aws cloudformation wait stack-update-complete \
-  --stack-name Lab
+  --template-body file://task1.yaml \
+  --region <lab-region>
 ```
 
-Inspect resources or events:
+Monitor status and events:
 
 ```bash
-aws cloudformation describe-stack-resources \
-  --stack-name Lab
+aws cloudformation describe-stacks \
+  --stack-name Lab \
+  --region <lab-region>
 
 aws cloudformation describe-stack-events \
-  --stack-name Lab
+  --stack-name Lab \
+  --region <lab-region>
 ```
 
-### Verify and troubleshoot
+To review planned changes before applying them with the CLI, use a CloudFormation change set. A change set is a preview mechanism; its presence does not guarantee that execution will succeed.
 
-- **Success:** Stack status is **`UPDATE_COMPLETE`** and Resources includes type `AWS::EC2::Instance`.
-- **AMI resolution issue:** Check the parameter type and the public SSM path exactly; the parameter must resolve in the selected Region.
-- **Reference issue:** Check that `AppSecurityGroup` and `PublicSubnet` are actual logical IDs in this template.
-- **YAML list issue:** Make sure `SecurityGroupIds` contains a `- !Ref ...` list item.
-- **Unexpected replacement/removal:** Do not proceed until you understand the change preview.
-- **Instance capacity or permission issue:** Check stack Events for the failure reason.
+### 4. Optionally inspect EC2
+
+Open **EC2 → Instances** in the same Region and look for the instance tagged **App Server**.
+
+CLI alternative:
+
+```bash
+aws ec2 describe-instances \
+  --filters Name=tag:Name,Values="App Server" \
+  --region <lab-region>
+```
+
+**Verify:** Match the EC2 instance ID shown in CloudFormation with the instance in EC2. The instance may take a short time to reach the `running` state after resource creation.
 
 ---
 
-## Task 4: Delete the stack
+## Task 4: Delete the stack and end the lab
 
-### Objective
+### 1. Delete stack `Lab`
 
-Delete the CloudFormation stack and its managed resources.
+**Objective:** Clean up the resources managed by the stack.
 
-Deleting a stack normally deletes the resources CloudFormation manages in that stack. A bucket must be empty to delete; the lab-created bucket is expected to be empty. Retention policies or resource protection settings can affect cleanup, so check Events if deletion does not complete.
+Deleting a stack requests deletion of its managed resources. Actual cleanup depends on resource policies, dependencies, and service-specific rules. For example, an S3 bucket must be empty before it can be deleted.
 
-### Console steps
+### Console method
 
-1. In CloudFormation, select stack **Lab**.
-2. Choose **Delete**, then confirm **Delete stack**.
-3. Wait for the stack to disappear from the list.
-4. Optional: Check the S3, EC2, and VPC consoles to verify the lab resources are gone.
+1. In **CloudFormation**, select **Lab**.
+2. Choose **Delete**.
+3. Confirm **Delete stack**.
+4. Wait while the stack shows **`DELETE_IN_PROGRESS`** and then disappears from the active list.
+5. Optionally check the VPC, S3, and EC2 consoles for the lab resources.
 
-### AWS CLI alternative
+### CLI alternative
 
 ```bash
 aws cloudformation delete-stack \
-  --stack-name Lab
-
-aws cloudformation wait stack-delete-complete \
-  --stack-name Lab
+  --stack-name Lab \
+  --region <lab-region>
 ```
 
-If deletion fails, inspect events while available:
+Deletion is asynchronous. Check progress:
 
 ```bash
-aws cloudformation describe-stack-events \
-  --stack-name Lab
+aws cloudformation describe-stacks \
+  --stack-name Lab \
+  --region <lab-region>
 ```
 
-### Verify and troubleshoot
+Once deletion completes, the stack no longer appears in the active stack list; a later `describe-stacks` call will report that the stack does not exist.
 
-- **Success:** The stack disappears from the console, or the CLI waiter completes successfully.
-- **Non-empty bucket:** Empty it through the S3 console or an approved lab procedure, then retry deletion.
-- **Wrong stack or Region:** Confirm the stack name and Region before deleting.
-- **Retained/protected resource:** Inspect the resource configuration and stack Events.
+> **Destructive action:** Confirm the stack name and Region before deleting. Do not use this process on a stack that contains resources or data you need. A `DeletionPolicy: Retain` or a non-empty S3 bucket can prevent expected cleanup.
+
+### 2. End the training lab
+
+After AWS cleanup is complete:
+
+1. Click **End Lab**.
+2. Confirm **Yes**.
+3. Close the confirmation panel after the platform says the delete request has been initiated.
+
+The training platform’s end-lab control is separate from CloudFormation and has no AWS CLI equivalent.
+
+**Verify:** The training platform confirms the end-lab request.
 
 ---
 
-## End the lab
+## CLI command reference
 
-Stack deletion and ending the lab are separate actions. After cleanup, return to the lab page:
+Use the assigned lab Region consistently. Replace `<lab-region>` with its actual Region identifier.
 
-1. Click **End Lab**.
-2. Confirm with **Yes**.
-3. Close the panel after it reports that cleanup has been initiated.
-
-There is no AWS CLI command for the lab platform’s End Lab control.
-
-## Quick review
-
-| Lab stage | Expected result |
+| Purpose | Example |
 |---|---|
-| Initial deployment | `CREATE_COMPLETE`; VPC and other defined network resources listed |
-| Add S3 bucket | `UPDATE_COMPLETE`; S3 bucket listed |
-| Add EC2 instance | `UPDATE_COMPLETE`; EC2 instance listed and tagged `App Server` |
-| Delete stack | Stack removed; managed resources cleaned up |
-| End lab | Lab platform confirms its cleanup action |
+| Validate a template | `aws cloudformation validate-template --template-body file://task1.yaml --region <lab-region>` |
+| Create the initial stack | `aws cloudformation create-stack --stack-name Lab --template-body file://task1.yaml --region <lab-region>` |
+| Update the stack | `aws cloudformation update-stack --stack-name Lab --template-body file://task1.yaml --region <lab-region>` |
+| Inspect stack status | `aws cloudformation describe-stacks --stack-name Lab --region <lab-region>` |
+| Inspect stack events | `aws cloudformation describe-stack-events --stack-name Lab --region <lab-region>` |
+| Delete the stack | `aws cloudformation delete-stack --stack-name Lab --region <lab-region>` |
 
-## Web visual references and documentation
+These are alternatives to the console workflow, not commands executed by this guide.
 
-Web search was unavailable: the search tool returned an error on its initial attempt and retry. The references below are included only because they were successfully fetched with the URL reader; their labels indicate that status. These are documentation pages and diagrams described in those pages—not images generated for this guide.
+---
 
-- **[fetched] [CloudFormation template sections](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-anatomy.html)** — Explains the purpose of template sections such as `Parameters`, `Resources`, and `Outputs`.
-- **[fetched] [Update CloudFormation stacks using change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html)** — Includes AWS’s change-set overview diagram and describes previewing additions, modifications, and deletions before execution.
-- **[fetched] [Managing AWS resources as a single unit with CloudFormation stacks](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks.html)** — Describes stack creation, updates, and deletion, and the CloudFormation console and CLI options.
-- **[fetched] [AWS::EC2::Instance resource reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-instance.html)** — Provides the EC2 resource syntax, YAML examples, and properties such as `ImageId`, `SecurityGroupIds`, and `SubnetId`.
-- **[fetched] [AWS::S3::Bucket resource reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3-bucket.html)** — Provides the S3 bucket resource syntax and examples; notes that buckets must be empty to delete.
-- **[fetched] [AWS::EC2::VPC resource reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-ec2-vpc.html)** — Shows the VPC resource syntax and YAML example, including a CIDR block.
+## Troubleshooting checklist
+
+- **Resources seem missing:** Check that the console and CLI are using the lab-assigned Region.
+- **Template fails validation:** Recheck indentation, section placement, duplicate logical IDs, and resource references.
+- **Stack creation or update fails:** Inspect CloudFormation **Events** and identify the first relevant failure and its reason.
+- **Update preview shows unexpected changes:** Stop and compare the submitted file with the intended full template; confirm earlier resources were not omitted.
+- **CLI reports no updates:** Check that the file was saved, changed, and submitted to the correct stack and Region.
+- **Instance is not visible in EC2:** Match by the physical instance ID in CloudFormation, and allow time for EC2 state to update.
+- **Stack deletion fails:** Check Events for retained resources, dependencies, or a non-empty bucket. Do not manually remove resources still expected to be managed without understanding the stack’s current state.
+
+---
+
+## Web visual and documentation references
+
+Web search was unavailable in this session after a retry. The links below are **fetched**: each was successfully opened with the URL reader. AWS documentation pages may include diagrams, resource maps, or YAML examples relevant to the lab.
+
+1. **[How Amazon VPC works — Amazon VPC User Guide](https://docs.aws.amazon.com/AmazonVPC/latest/UserGuide/VPC_Subnets.html)** — **fetched**. Describes VPCs, subnets, routes, and internet access; the page also explains the VPC console’s visual resource map.
+2. **[Update CloudFormation stacks using change sets — AWS CloudFormation User Guide](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html)** — **fetched**. Includes a change-set overview diagram showing the preview-and-execute update flow.
+3. **[What is CloudFormation? — AWS CloudFormation User Guide](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html)** — **fetched**. Explains how templates and stacks support repeatable infrastructure management.
+4. **[CloudFormation template Parameters syntax](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/parameters-section-structure.html)** — **fetched**. Shows YAML parameter syntax and explains Systems Manager parameter types and `Ref`.
+5. **[AWS::EC2::Instance resource reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-ec2-instance.html)** — **fetched**. Provides the EC2 resource syntax, including `ImageId`, `SubnetId`, `SecurityGroupIds`, and tags.
+6. **[AWS::S3::Bucket resource reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-s3-bucket.html)** — **fetched**. Provides S3 bucket syntax and notes that CloudFormation generates a bucket name when `BucketName` is omitted; it also explains that buckets must be empty to delete.
+7. **[AWS::EC2::VPC resource reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-ec2-vpc.html)** — **fetched**. Shows the VPC resource definition and CIDR configuration.
+8. **[AWS::EC2::SecurityGroup resource reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-ec2-securitygroup.html)** — **fetched**. Documents security-group properties and provides a YAML example.
+
+## Key takeaway
+
+CloudFormation makes infrastructure changes repeatable by treating the template as the stack’s desired configuration. The safe workflow is to preserve the full template, review a proposed change before applying it, inspect events when something fails, and delete the stack when the lab is finished.
+
+---
 
 # Coaching Report
 
 ## Attempt feedback
 
-You provided the lab instructions, but no work attempt or current stack status. That means I can’t diagnose a specific YAML error or tell which task you’ve completed. Work through the hints below one task at a time, and use the CloudFormation **Events** tab to inspect any failure before changing the template.
+No attempt or current stack status was included, so I can’t tell which tasks you’ve completed or diagnose a specific error. Use the hints below at the task you’re working on; if you share a non-sensitive error message or describe your template structure, I can help you debug it. **Do not share credentials, access keys, or other secret values.**
 
 ## Graduated hints
 
-### Task 2: S3 bucket
+Try the first hint before moving to the next one.
 
-1. **Nudge:** Find the top-level `Resources:` section. What other resource definitions are at that same indentation level?
-2. **Stronger hint:** A resource needs a unique logical ID, and its `Type` must identify the AWS resource type. The lab says no `Properties` are needed.
-3. **Debugging check:** Before uploading, verify the logical ID is nested under `Resources:` and the `Type` line is nested beneath that ID. Then check whether the update preview shows only the bucket being added.
+### Task 1: Create the stack
 
-### Task 3: EC2 instance
+1. **Nudge:** Before uploading, locate the three major template sections and check that the parameters have defaults.
+2. **Stronger hint:** After creating the stack, use **Events** to follow CloudFormation’s actions and **Resources** to confirm which resources it tracks.
+3. **If it fails:** Start with the earliest failure event and its reason. Later failures may simply be consequences of that first problem.
 
-1. **Nudge:** Separate the work into two edits: first the AMI parameter under `Parameters:`, then the instance under `Resources:`.
-2. **Stronger hint:** Map each requested property to its source: the AMI comes from the parameter; the security group and subnet come from existing logical IDs. Use `!Ref` for those references.
-3. **Debugging check:** Compare indentation with nearby resources. Remember that `SecurityGroupIds` takes a list, and inspect the update preview for unintended replacement or deletion before applying it.
+### Task 2: Add the S3 bucket
 
-### Cleanup
+1. **Nudge:** The resource belongs under `Resources:`, alongside the existing logical IDs.
+2. **Stronger hint:** Look up the S3 bucket resource type in the linked AWS documentation. For this lab, the bucket definition does not need properties.
+3. **Before updating:** Check that the change preview adds the bucket without removing or replacing anything else.
 
-Before deleting, confirm you selected the `Lab` stack in the lab’s assigned Region. Stack deletion and the lab platform’s **End Lab** action are separate steps.
+### Task 3: Add the EC2 instance
 
-## Concept check questions
+1. **Nudge:** Treat the AMI as a parameter and the subnet and security group as references to existing logical IDs.
+2. **Stronger hint:** Consult the EC2 resource documentation for property names; use `!Ref` where the lab says the value comes from another template item. Notice which properties take lists.
+3. **Before updating:** Confirm the complete template still contains the original network resources and S3 bucket. Stop if the preview shows unexpected removals or replacements.
+
+### Task 4: Clean up
+
+1. **Nudge:** Delete the stack, not individual resources, so CloudFormation can manage the cleanup sequence.
+2. **Stronger hint:** Wait for the stack to finish deleting and check Events if deletion fails. A non-empty bucket or a retention setting can affect cleanup.
+
+## Five concept-check questions
 
 1. **What is the difference between a template and a stack?**  
-   *Why it matters:* The template describes the desired infrastructure; the stack is the managed deployment created from it.
+   *Explanation:* A template describes desired resources; a stack is the deployed set of resources CloudFormation manages from that description.
 
-2. **Why does the EC2 instance use `!Ref` for the subnet and security group?**  
-   *Why it matters:* References connect resources and parameters so CloudFormation can resolve their values and dependencies.
+2. **Why should you inspect the change preview before updating?**  
+   *Explanation:* It helps you catch unintended replacements or removals before applying the template change.
 
-3. **Why should you review a change preview before updating a stack?**  
-   *Why it matters:* The preview can reveal unintended replacements, modifications, or deletions before you confirm them.
+3. **What does `!Ref` help a template do?**  
+   *Explanation:* It connects a resource property to a parameter or another resource’s logical ID, reducing the need to hard-code values.
 
-4. **What does the SSM-backed AMI parameter do?**  
-   *Why it matters:* It lets the template obtain an AMI ID appropriate for the stack’s Region rather than hard-coding a regional image ID.
+4. **Why does the AMI parameter use an SSM parameter type?**  
+   *Explanation:* CloudFormation can resolve the image ID from Parameter Store for the stack’s Region rather than requiring a manually selected regional AMI ID.
 
-5. **Why are stack deletion and ending the lab different actions?**  
-   *Why it matters:* Deleting the stack removes CloudFormation-managed resources; ending the lab closes the temporary lab session through its separate platform control.
+5. **Why might deleting a CloudFormation stack not immediately remove every resource?**  
+   *Explanation:* Deletion is asynchronous, and retention policies, dependencies, or service-specific constraints—such as a non-empty S3 bucket—can affect cleanup.
 
 ## Self-test plan
 
-1. **Read the template:** Identify its `Parameters`, `Resources`, and `Outputs`. Point out the logical IDs for the subnet and security group.
-2. **Predict the change:** Before each update, state which resource you expect CloudFormation to add and which existing resources should remain unchanged.
-3. **Check YAML structure:** Inspect indentation and list syntax, especially around resource IDs, `Properties`, and `SecurityGroupIds`.
-4. **Verify each operation:** Confirm `CREATE_COMPLETE` or `UPDATE_COMPLETE`, then inspect the Resources tab.
-5. **Practice troubleshooting:** If an operation fails, read the relevant CloudFormation Event and explain the reported reason before making a correction.
-6. **Confirm cleanup:** Verify the stack is deleted, then separately end the lab.
+1. **Map the template:** Without deploying anything, identify its Parameters, Resources, Outputs, and key logical IDs.
+2. **Predict the first update:** Describe which resource should be added and what should remain unchanged.
+3. **Explain a reference:** Pick one `!Ref` in your template and say which parameter or logical ID it points to.
+4. **Read a change preview:** Identify additions, removals, and replacements before proceeding with an update.
+5. **Use the event history:** Find the earliest failure event in a practice example and explain why it is more useful than a later dependent failure.
+6. **Describe cleanup:** State the stack status you expect during deletion and one reason a resource might resist deletion.
 
 ## Next step
 
-Start with Task 1 if you have not created the stack. If you have already completed it, focus on the next unfinished update, review its change preview carefully, and verify the final status and resources before moving on to cleanup.
+Start with the task you have not completed: review `task1.yaml` if you have not created the stack; otherwise, work on the next template update. After each create or update, verify the status and inspect the resource list before moving on. Don’t delete the stack until you have confirmed the lab’s resource additions, unless you are intentionally cleaning up.
 
-## What's Next
+## What’s Next
 
-Canvas data is unavailable because the provided lab instructions do not include a Canvas URL, so no outstanding assignments or labs could be retrieved. The current lab cannot be compared with an outstanding-work list, and a best next lab cannot be determined. Provide your school’s Canvas URL to retrieve the checklist; I won’t invent additional labs.
+The outstanding-lab checklist could not be retrieved because no Canvas site URL was provided. The current CloudFormation lab is identifiable from the instructions, but I can’t confirm its assignment status or recommend another lab without the checklist.

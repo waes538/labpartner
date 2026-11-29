@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start and poll a Lab Study Coach CrewAI session."""
+"""Start and poll a Lab Study Coach session using its HTTP API."""
 import os
 import sys
 import time
@@ -7,31 +7,23 @@ import time
 import requests
 
 
-def required(name):
-    value = os.environ.get(name)
-    if not value:
-        raise RuntimeError(f"Required environment variable {name} is not set")
-    return value
-
-
 def main():
-    base_url = required("CREWAI_URL").rstrip("/")
-    token = required("CREWAI_TOKEN")
-    instructions = required("LAB_INSTRUCTIONS")
-    canvas_token = required("CANVAS_ACCESS_TOKEN")
+    base_url = os.environ["CREWAI_URL"].rstrip("/")
+    token = os.environ["CREWAI_TOKEN"]
+    lab_instructions = os.environ["LAB_INSTRUCTIONS"]
+    canvas_access_token = os.environ["CANVAS_ACCESS_TOKEN"]
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     response = requests.post(
-        f"{base_url}/kickoff",
+        base_url + "/kickoff",
         headers=headers,
-        json={"inputs": {"lab_instructions": instructions, "canvas_access_token": canvas_token}},
+        json={"inputs": {"lab_instructions": lab_instructions, "canvas_access_token": canvas_access_token}},
         timeout=60,
     )
     response.raise_for_status()
     kickoff = response.json()
     kickoff_id = kickoff.get("kickoff_id") or kickoff.get("id")
     if not kickoff_id:
-        raise RuntimeError(f"Kickoff response did not contain kickoff_id or id: {kickoff}")
-    print(f"Started study session: {kickoff_id}", flush=True)
+        raise RuntimeError(f"Kickoff response did not include kickoff_id: {kickoff}")
 
     while True:
         time.sleep(15)
@@ -41,17 +33,14 @@ def main():
         status_response.raise_for_status()
         result = status_response.json()
         state = str(result.get("state", "")).upper()
-        print(f"Session state: {state or 'UNKNOWN'}", flush=True)
+        print(result, flush=True)
         if state in {"SUCCESS", "FAILED"}:
-            print(result)
-            if state == "FAILED":
-                sys.exit(1)
-            return
+            return 1 if state == "FAILED" else 0
 
 
 if __name__ == "__main__":
     try:
-        main()
-    except (requests.RequestException, RuntimeError, ValueError) as exc:
-        print(f"Study session error: {exc}", file=sys.stderr)
+        sys.exit(main())
+    except (KeyError, requests.RequestException, RuntimeError) as error:
+        print(f"Study coach request failed: {error}", file=sys.stderr)
         sys.exit(1)

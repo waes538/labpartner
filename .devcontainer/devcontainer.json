@@ -4,15 +4,19 @@
   "postCreateCommand": "python -m pip install requests",
   "customizations": {
     "vscode": {
-      "settings": {
-        "python.defaultInterpreterPath": "/usr/local/bin/python"
-      },
-      "extensions": ["ms-python.python"]
+      "settings": {},
+      "extensions": []
     }
   },
-  "remoteEnv": {
-    "CREWAI_URL": "${localEnv:CREWAI_URL}",
-    "CREWAI_TOKEN": "${localEnv:CREWAI_TOKEN}",
-    "CANVAS_ACCESS_TOKEN": "${localEnv:CANVAS_ACCESS_TOKEN}"
+  "secrets": {
+    "CREWAI_URL": {
+      "description": "Base URL of the CrewAI-compatible study coach API"
+    },
+    "CREWAI_TOKEN": {
+      "description": "Bearer token for the study coach API"
+    },
+    "CANVAS_ACCESS_TOKEN": {
+      "description": "Canvas access token used by the study coach"
+    }
   }
 }
